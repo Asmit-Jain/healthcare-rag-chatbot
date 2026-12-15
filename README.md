@@ -19,7 +19,7 @@
   <img src="https://img.shields.io/badge/Streamlit-1.33%2B-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white" alt="Streamlit">
   <img src="https://img.shields.io/badge/ChromaDB-VectorDB-000000?style=for-the-badge&logo=databricks&logoColor=white" alt="ChromaDB">
   <img src="https://img.shields.io/badge/Embeddings-BAAI%2Fbge--m3-blueviolet?style=for-the-badge" alt="BGE-M3">
-  <img src="https://img.shields.io/badge/LLM-Llama_3.3_70B-f55036?style=for-the-badge&logo=groq&logoColor=white" alt="Groq LPU API">
+  <img src="https://img.shields.io/badge/LLM-GPT--OSS_120B-f55036?style=for-the-badge&logo=groq&logoColor=white" alt="Groq LPU API">
   <img src="https://img.shields.io/badge/MongoDB-Atlas_Vault-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB">
   <img src="https://img.shields.io/badge/Guardrails-100%25_Verified-success?style=for-the-badge" alt="Guardrail Safety">
   <img src="https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge" alt="License">
@@ -83,7 +83,7 @@ MedLink AI implements a modular, high-throughput RAG architecture engineered for
                                           v
 +-----------------------------------------------------------------------------------+
 |                        3-TIER QUERY TRANSLATION CASCADE                           |
-|        Tier 1: Llama 3.1 70B  -->  Tier 2: Llama 3.1 8B  -->  Tier 3: BM25        |
+|   Tier 1: Bypass (1st English turn) --> Tier 2: GPT-OSS 20B --> Tier 3: Keywords  |
 |        (Resolves multi-turn history & translates query to English search)         |
 +-----------------------------------------┬-----------------------------------------+
                                           |
@@ -110,7 +110,7 @@ MedLink AI implements a modular, high-throughput RAG architecture engineered for
                                           v
 +-----------------------------------------------------------------------------------+
 |                         LLM RESPONSE GENERATION & SYNTHESIS                       |
-|         Llama 3.1 70B Instruct (NVIDIA NIM) + Inline Citations [1], [2]           |
+|           GPT-OSS 120B (Groq LPU, streamed) + Inline Citations [1], [2]           |
 +-----------------------------------------┬-----------------------------------------+
                                           |
                                           v
@@ -192,7 +192,7 @@ Health_Awareness_Chatbot/
 │
 ├── 🚀 Core Application & RAG Pipeline
 │   ├── app.py                            # Streamlit Dashboard UI & Chat Interface
-│   ├── generate.py                       # Llama 3.1 70B/8B Translation & Response Generation
+│   ├── generate.py                       # GPT-OSS 120B/20B Translation & Response Generation (Groq)
 │   ├── retrieve.py                       # 2-Stage Hybrid RAG (BGE-M3 + BM25 RRF) Search Engine
 │   ├── db.py                             # MongoDB Atlas Cloud Persistence (Users, Sessions, Messages)
 │   ├── auth.py                           # Security Helpers (Bcrypt Password Hashing & JWT Tokens)
@@ -221,7 +221,7 @@ Health_Awareness_Chatbot/
     ├── docs/                             # Technical Architecture Documentation Suite
     │   ├── 01_data_collection_and_ingestion.md   # Data Scraping, Cleaning, Chunking & BGE-M3 Embeddings
     │   ├── 02_retrieval_architecture.md          # 2-Stage Hybrid Dense+Sparse RRF Search & Thresholds
-    │   ├── 03_generation_and_multilingual.md     # Llama 3.1 70B Synthesis, 3-Tier Translation & CJK Controls
+    │   ├── 03_generation_and_multilingual.md     # GPT-OSS 120B Synthesis, 3-Tier Translation & CJK Controls
     │   └── 04_safety_auth_and_persistence.md     # Medical Guardrails, Bcrypt/JWT Auth & MongoDB Atlas Vault
     ├── screenshots/                      # Application UI Screenshots (Dashboard, Diagnostics, Multilingual)
     ├── medlink_logo.png                  # MedLink AI Logo Asset
@@ -245,11 +245,15 @@ pip install -r requirements.txt
 ### 2. Configure Environment Variables (`.env`)
 Create a `.env` file in the root directory:
 ```env
-# Required: Llama 3.3 LLM generation via Groq LPU API
+# Required: LLM generation via Groq LPU API (free tier works)
 GROQ_API_KEY=gsk_your_groq_api_key_here
 
+# Optional: override the Groq models if one is retired (defaults shown)
+GROQ_MODEL=openai/gpt-oss-120b
+GROQ_MODEL_FAST=openai/gpt-oss-20b
+
 # Required: MongoDB Atlas cloud URI for session & message storage
-MONGODB_URI=mongodb+srv://<username>:<password>@cluster.mongodb.net/
+MONGO_URI=mongodb+srv://<username>:<password>@cluster.mongodb.net/
 
 # Optional: Custom secret key for JWT token signing (uses default fallback if omitted)
 JWT_SECRET=your_custom_secret_key_here

@@ -21,9 +21,23 @@ client = OpenAI(
     api_key=api_key
 )
 
-# Groq LPU Models: Meta Llama 3.3 70B (Primary Synthesis) & Meta Llama 3.1 8B (Fast Translation)
-MODEL_NAME = "llama-3.3-70b-versatile"
-MODEL_NAME_FAST = "llama-3.1-8b-instant"
+# Groq LPU Models (free tier): GPT-OSS 120B (Primary Synthesis) & GPT-OSS 20B (Fast Translation).
+# Override with GROQ_MODEL / GROQ_MODEL_FAST (env or Streamlit secrets) if Groq retires a model.
+MODEL_NAME = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+MODEL_NAME_FAST = os.getenv("GROQ_MODEL_FAST", "openai/gpt-oss-20b")
+
+def llm_extra_params(model):
+    """
+    GPT-OSS models reason before answering, and that reasoning counts against max_tokens.
+    Low reasoning effort keeps short calls (rewrite, translation) from returning empty text and cuts latency.
+    """
+    return {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
+
+# GPT-OSS sometimes cites with full-width brackets (【1】); normalise to [1] so citation parsing keeps working.
+_CITATION_BRACKETS = str.maketrans({"【": "[", "】": "]"})
+
+def normalize_citations(text):
+    return text.translate(_CITATION_BRACKETS) if text else text
 
 # --- STEP 4: SYSTEM PROMPT WITH STRICT GROUNDING AND MEDICAL GUARDRAILS ---
 SYSTEM_PROMPT = """You are a professional, cautious, and helpful Healthcare Awareness AI Assistant. Your goal is to answer the user's query by strictly using ONLY the facts provided in the "Retrieved Context" section below.
@@ -86,6 +100,7 @@ def get_localized_guardrail_refusal(refusal_type, language="English"):
     try:
         response = client.chat.completions.create(
             model=MODEL_NAME,
+            **llm_extra_params(MODEL_NAME),
             messages=[{
                 "role": "user",
                 "content": f"Translate the following medical refusal statement into {language}. Return ONLY the translated statement without quotes or extra text:\n\n{english_text}"
@@ -94,7 +109,8 @@ def get_localized_guardrail_refusal(refusal_type, language="English"):
             max_tokens=150,
             timeout=15.0
         )
-        return response.choices[0].message.content.strip().strip('"')
+        translated = (response.choices[0].message.content or "").strip().strip('"')
+        return translated if translated else english_text
     except Exception as e:
         print(f"[WARNING] Localized refusal translation failed: {e}. Falling back to English.")
         return english_text
@@ -123,7 +139,7 @@ def rewrite_query_with_history(user_query, chat_history, language="English"):
     """
     Fast query contextualization & translation engine:
     1. Pipeline Bypass: Bypasses LLM call entirely for initial English queries (saves 20-45s).
-    2. Fast 8B Handoff: Uses Llama 3.1 8B (MODEL_NAME_FAST) for rapid translation/contextualization (0.8-1.5s).
+    2. Fast Model Handoff: Uses the small fast model (MODEL_NAME_FAST) for rapid translation/contextualization.
     """
     clean_lang = normalize_language_name(language)
     
@@ -161,21 +177,25 @@ Conversation History:
 User Question: {user_query}
 Standalone English Search Query:"""
 
-    # Strategy 2: Fast 8B Model (MODEL_NAME_FAST) for rapid 0.8-1.5s translation/contextualization
+    # Strategy 2: Small fast model (MODEL_NAME_FAST) for rapid translation/contextualization
     try:
         response_fast = client.chat.completions.create(
             model=MODEL_NAME_FAST,
+            **llm_extra_params(MODEL_NAME_FAST),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.0,
             max_tokens=150,
             timeout=6.0
         )
-        raw_rewritten = response_fast.choices[0].message.content.strip()
-        rewritten = parse_rewritten_query(raw_rewritten)
-        print(f"⚡ Fast Multilingual Context (Strategy 2 - 8B Fast Model): Rewrote query as: '{rewritten}'")
+        raw_rewritten = (response_fast.choices[0].message.content or "").strip()
+        rewritten = parse_rewritten_query(raw_rewritten) if raw_rewritten else ""
+        if not rewritten:
+            print("[WARNING] Fast model returned an empty rewrite. Falling back to Keyword Extraction.")
+            return extract_clean_search_keywords(user_query)
+        print(f"⚡ Fast Multilingual Context (Strategy 2 - Fast Model): Rewrote query as: '{rewritten}'")
         return rewritten
     except Exception as e_8b:
-        print(f"[WARNING] 8B Fast Model query translation timed out or failed: {e_8b}. Falling back to Keyword Extraction.")
+        print(f"[WARNING] Fast model query translation timed out or failed: {e_8b}. Falling back to Keyword Extraction.")
         return extract_clean_search_keywords(user_query)
 
 def parse_rewritten_query(raw_text: str) -> str:
@@ -248,7 +268,7 @@ def get_universal_language_directive(clean_lang):
 # --- STEP 5: CONNECT RETRIEVAL TO GENERATION ---
 def generate_response(user_query, context_chunks, chat_history=None, temperature=0.1, language="English"):
     """
-    Generates a grounded answer from retrieved context using Llama 3.3 70B via Groq API.
+    Generates a grounded answer from retrieved context using MODEL_NAME via Groq API.
     """
     if chat_history is None:
         chat_history = []
@@ -299,6 +319,7 @@ def generate_response(user_query, context_chunks, chat_history=None, temperature
 
         response = client.chat.completions.create(
             model=MODEL_NAME,
+            **llm_extra_params(MODEL_NAME),
             messages=messages,
             temperature=gen_temp,
             frequency_penalty=0.5,
@@ -306,7 +327,7 @@ def generate_response(user_query, context_chunks, chat_history=None, temperature
             max_tokens=2400,
             timeout=60.0
         )
-        return response.choices[0].message.content.strip()
+        return normalize_citations((response.choices[0].message.content or "").strip())
     except Exception as e:
         return f"[ERROR] Generation Failed: {e}"
 
@@ -349,6 +370,7 @@ def generate_response_stream(user_query, context_chunks, chat_history=None, temp
     try:
         response_stream = client.chat.completions.create(
             model=MODEL_NAME,
+            **llm_extra_params(MODEL_NAME),
             messages=messages,
             temperature=gen_temp,
             frequency_penalty=0.5,
@@ -359,7 +381,7 @@ def generate_response_stream(user_query, context_chunks, chat_history=None, temp
         )
         for chunk in response_stream:
             if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                yield chunk.choices[0].delta.content
+                yield normalize_citations(chunk.choices[0].delta.content)
     except Exception as e:
         yield f"\n[ERROR] Generation Failed: {e}"
 
@@ -488,7 +510,7 @@ def query_rag_chatbot(user_query, chat_history=None, n_results=5, temperature=0.
             "distance": retrieval_result["distance"]
         }
         
-    # 5. If retrieval succeeded, feed chunks into Llama 3.3 70B via Groq API
+    # 5. If retrieval succeeded, feed chunks into the primary model (MODEL_NAME) via Groq API
     print(f"✅ Retrieval Succeeded (Distance: {retrieval_result['distance']:.3f}). Calling Groq LPU API ({language})...")
     
     if stream:

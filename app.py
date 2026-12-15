@@ -415,10 +415,11 @@ def get_disclaimer_for_language(lang):
         return st.session_state.custom_disclaimer_cache[lang]
 
     try:
-        from generate import client, MODEL_NAME
+        from generate import client, MODEL_NAME, llm_extra_params
         english_disclaimer = disclaimers_map["English"]
         response = client.chat.completions.create(
             model=MODEL_NAME,
+            **llm_extra_params(MODEL_NAME),
             messages=[{
                 "role": "user",
                 "content": f"Translate the following medical disclaimer statement into {lang}. Return ONLY the translated disclaimer statement without quotes or extra preamble text:\n\n{english_disclaimer}"
@@ -427,7 +428,9 @@ def get_disclaimer_for_language(lang):
             max_tokens=100,
             timeout=10.0
         )
-        translated = response.choices[0].message.content.strip().strip('"')
+        translated = (response.choices[0].message.content or "").strip().strip('"')
+        if not translated:
+            return disclaimers_map["English"]
         st.session_state.custom_disclaimer_cache[lang] = translated
         return translated
     except Exception as e:
@@ -453,9 +456,11 @@ for msg_idx, message in enumerate(st.session_state.messages):
             display_content = re.sub(disclaimer_pattern, '', display_content, flags=re.IGNORECASE | re.DOTALL).strip()
 
             # Programmatically append clean localized disclaimer at bottom using message's language
-            msg_lang = message.get("language", st.session_state.selected_language)
-            disclaimer_text = get_disclaimer_for_language(msg_lang)
-            display_content += f"\n\n*{disclaimer_text}*"
+            # (skipped for error messages, which are not health information)
+            if not display_content.startswith(("[ERROR]", "⚠️")):
+                msg_lang = message.get("language", st.session_state.selected_language)
+                disclaimer_text = get_disclaimer_for_language(msg_lang)
+                display_content += f"\n\n*{disclaimer_text}*"
             
         st.markdown(display_content)
         
@@ -680,9 +685,10 @@ if user_query:
             language=target_lang_turn
         )
     
-    # 4. Update the sliding multi-turn context memory
-    st.session_state.chat_history.append({"role": "user", "content": user_query})
-    st.session_state.chat_history.append({"role": "assistant", "content": answer})
+    # 4. Update the sliding multi-turn context memory (failed generations are kept out of LLM memory)
+    if not answer.strip().startswith("[ERROR]"):
+        st.session_state.chat_history.append({"role": "user", "content": user_query})
+        st.session_state.chat_history.append({"role": "assistant", "content": answer})
     
     # 5. Refresh page to update view
     st.rerun()

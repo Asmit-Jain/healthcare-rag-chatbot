@@ -1,4 +1,4 @@
-# 🌐 Generation & Multilingual Pipeline: Llama 3.1 70B Synthesis, 3-Tier Translation & CJK Sampling Controls
+# 🌐 Generation & Multilingual Pipeline: GPT-OSS 120B Synthesis, 3-Tier Translation & CJK Sampling Controls
 
 This document details the generation, multilingual processing, and citation synthesis engine implemented in [generate.py](../generate.py).
 
@@ -23,8 +23,8 @@ This document details the generation, multilingual processing, and citation synt
                 │    (rewrite_query_with_history)       │
                 └───────────────────┬───────────────────┘
                                     │
-                                    ├─────────────► Tier 1: Llama 3.1 70B (8s timeout)
-                                    ├─────────────► Tier 2: Llama 3.1 8B (10s timeout)
+                                    ├─────────────► Tier 1: Bypass (first English turn, no LLM)
+                                    ├─────────────► Tier 2: GPT-OSS 20B (6s timeout)
                                     └─────────────► Tier 3: Keyword Stopword Extraction
                                     │
                                     ▼
@@ -51,7 +51,7 @@ This document details the generation, multilingual processing, and citation synt
                 └───────────────────┬───────────────────┘
                                     │
                                     ▼
-                         Llama 3.1 70B Response
+                         GPT-OSS 120B Response
                                     │
                                     ▼
                 ┌───────────────────────────────────────┐
@@ -68,8 +68,12 @@ This document details the generation, multilingual processing, and citation synt
 ## 🔍 Detailed Component Specifications
 
 ### 1. Dual Groq LPU API Model Endpoints
-* **Primary Synthesis Model**: `llama-3.3-70b-versatile`
-* **Fast Translation Model**: `llama-3.1-8b-instant`
+* **Primary Synthesis Model**: `openai/gpt-oss-120b` (override with `GROQ_MODEL`)
+* **Fast Translation Model**: `openai/gpt-oss-20b` (override with `GROQ_MODEL_FAST`)
+* Both run on Groq's free tier (rate-limited: 100 requests/day and 8,000 tokens/minute per model at the time of writing).
+* GPT-OSS models reason before answering, and the reasoning counts against `max_tokens`, so every call passes `reasoning_effort="low"` (`llm_extra_params()`). Without it, short calls such as query rewriting can return empty text.
+* GPT-OSS sometimes cites with full-width brackets (`【1】`); `normalize_citations()` converts them to `[1]` so citation parsing keeps working.
+* History: Llama 3.3 70B / Llama 3.1 8B were used until Groq retired them (December 2026).
 
 ---
 
@@ -85,9 +89,9 @@ Before passing past messages into the contextualization prompt, the history is s
 * Strips bracket citations `[1]`, `[2]`.
 
 #### Step B: 3-Tier Execution Handoff
-1. **Tier 1 (Llama 3.1 70B)**: Executes with a strict **8.0-second timeout** to ensure low latency.
-2. **Tier 2 (Llama 3.1 8B Handoff)**: If Tier 1 times out or fails, execution falls back immediately to the 8B model with a **10.0-second timeout**.
-3. **Tier 3 (Keyword Extraction Fallback)**: If both LLM tiers fail, `extract_clean_search_keywords()` strips non-English / Hinglish stop words (`kya`, `hai`, `hain`, `ka`, `ki`, `ke`, `ko`, `se`, `mein`, `aur`, `kaise`, `tell`, `about`) to produce clean search terms.
+1. **Tier 1 (Pipeline Bypass)**: The first English message has no history to resolve and needs no translation, so no LLM call is made.
+2. **Tier 2 (GPT-OSS 20B)**: Otherwise the fast model rewrites the query with a **6.0-second timeout**.
+3. **Tier 3 (Keyword Extraction Fallback)**: If the fast model fails, times out or returns empty text, `extract_clean_search_keywords()` strips non-English / Hinglish stop words (`kya`, `hai`, `hain`, `ka`, `ki`, `ke`, `ko`, `se`, `mein`, `aur`, `kaise`, `tell`, `about`) to produce clean search terms.
 
 ---
 
@@ -103,13 +107,13 @@ To handle UI dropdown language selections cleanly:
 
 ### 4. CJK & Non-Latin Repetition Loop Prevention
 
-In Llama 3.1 70B, low temperature settings ($0.1$) on non-Latin scripts (Korean, Chinese, Japanese) can cause token repetition loops (e.g. repeating `, . , . [1]`).
+With low temperature settings ($0.1$) on non-Latin scripts (Korean, Chinese, Japanese) can cause token repetition loops (e.g. repeating `, . , . [1]`).
 
 **Sampling Controls (`generate_response`)**:
 * **Dynamic Minimum Temperature**: 
   $$\text{Temperature}_{\text{gen}} = \max(0.3, \text{temperature}) \quad \text{for non-English queries}$$
-* **Frequency Penalty**: `frequency_penalty = 0.3` is set across all completions to penalize repetitive n-grams.
-* **Extended API Timeout**: `timeout = 180.0` (3 minutes) to prevent network timeout drops during complex non-English synthesis.
+* **Frequency & Presence Penalty**: `frequency_penalty = 0.5` and `presence_penalty = 0.5` on answer generation to penalize repetitive tokens.
+* **API Timeout**: `timeout = 60.0` seconds for answer generation.
 
 ---
 
@@ -117,7 +121,7 @@ In Llama 3.1 70B, low temperature settings ($0.1$) on non-Latin scripts (Korean,
 
 For rejected queries (unsafe prescription requests or out-of-bounds queries), MedLink AI returns instant, pre-compiled localized refusal messages across **11 preset languages**:
 * **Preset Languages**: English, Hindi, Hinglish, Marathi, German, Spanish, French, Bengali, Tamil, Telugu, Gujarati.
-* **Custom Language Fallback**: For unhandled custom languages (Japanese, Russian, Korean, etc.), a fast Llama 3.1 70B call translates the standard English refusal statement into the target language at `temperature=0.0`.
+* **Custom Language Fallback**: For unhandled custom languages (Japanese, Russian, Korean, etc.), a call to the primary model translates the standard English refusal statement into the target language at `temperature=0.0`.
 
 ---
 
@@ -141,5 +145,5 @@ References:
 2. Rewrites/translates input into a standalone English search query.
 3. Performs 2-stage hybrid retrieval via ChromaDB & BM25.
 4. Handles distance thresholding rejections (`> 0.46`).
-5. Synthesizes grounded response in target language via Llama 3.1 70B.
+5. Synthesizes grounded response in target language via GPT-OSS 120B.
 6. Formats grouped citations & bibliography.
